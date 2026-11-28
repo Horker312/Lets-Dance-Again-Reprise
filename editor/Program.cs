@@ -13,6 +13,7 @@ public static class Program {
    if(args.Length>0&&args[0]=="--layout-test"){LayoutTests.Run(args[1]);return;}
    if(args.Length>0&&args[0]=="--lifetime-test"){LifetimeTests.Run(args.Skip(1).ToArray());return;}
    if(args.Length>0&&args[0]=="--localization-test"){LocalizationTests.Run(args[1]);return;}
+   if(args.Length==2&&args[0]=="--face-recovery-test"){FaceRecoveryTests.Run(args[1]);return;}
    if(args.Length>0&&args[0]=="--stability-test"){StabilityTests.Run(args[1]);return;}
 
    if(args.Length>0&&args[0]=="--inspect") {
@@ -84,9 +85,7 @@ public static class Program {
       var transport=await window.TransportSmoke();File.WriteAllText(args[2]+".transport.json",System.Text.Json.JsonSerializer.Serialize(transport,SongProject.Json));window.Seek(25);window.CleanForSmoke();window.UpdateLayout();
       await Task.Delay(350);window.UpdateLayout();
       if(args.Length>3&&args[3]=="controls"){void Scroll(System.Windows.DependencyObject obj){if(obj is System.Windows.Controls.ScrollViewer viewer&&viewer.ScrollableHeight>0)viewer.ScrollToVerticalOffset(650);for(int i=0;i<System.Windows.Media.VisualTreeHelper.GetChildrenCount(obj);i++)Scroll(System.Windows.Media.VisualTreeHelper.GetChild(obj,i));}Scroll(window);window.UpdateLayout();await Task.Delay(120);}
-      object? Field(object obj,string name)=>obj.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic)?.GetValue(obj);
-      object Scene(string name){var preview=Field(window,name)!;var body=(System.Windows.Media.Media3D.Model3DGroup)Field(preview,"body")!;return new{models=body.Children.Count,bounds=body.Bounds.ToString()};}
-      File.WriteAllText(args[2]+".scene.json",System.Text.Json.JsonSerializer.Serialize(new{rig=window.Rig?.Names.Length,tracks=window.Dance?.Tracks,stage=Scene("stage"),camera=Scene("camera")},SongProject.Json));
+      await window.CapturePreviewSmoke(args[2],args.Skip(3).ToArray());
       var bitmap=new RenderTargetBitmap((int)window.ActualWidth,(int)window.ActualHeight,96,96,PixelFormats.Pbgra32);bitmap.Render(window);
       var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));using(var f=File.Create(args[2]))png.Save(f);
       window.CleanForSmoke();window.Close();

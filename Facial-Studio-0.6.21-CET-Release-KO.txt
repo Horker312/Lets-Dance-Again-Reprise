@@ -1,0 +1,10 @@
+﻿Facial Studio 0.6.21 — 일반 Windows x64 Release
+
+FacialStudio.csproj에 CETCompat=false를 기본 적용했습니다. .NET 실행 호스트의 CET 호환성 표시를 해제해 MO2 USVFS 호환성 개선을 시도하는 변경입니다. 이 실행 파일에 적용되는 하드웨어 기반 섀도 스택 보호에 영향을 줄 수 있습니다. 버전과 편집기 기능은 그대로입니다.
+
+게시 명령
+dotnet publish facial_studio/App/FacialStudio.csproj -c Release -r win-x64
+
+실제 게시된 EXE의 PE 확장 DLL 특성에서 CET_COMPAT 비트가 0임을 확인했습니다. 기존 설치본은 같은 비트가 1이었습니다.
+
+이 배포본은 .NET 10 Desktop Runtime과 OpenGL 3.3을 지원하는 그래픽 드라이버를 사용합니다. 제보자의 MO2 환경에서 실행해야 원래 자동 종료 증상의 재현 여부를 확인할 수 있습니다.

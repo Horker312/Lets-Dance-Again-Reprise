@@ -11,6 +11,7 @@
 | SKSE Menu Framework | 공개 C ABI 호출 | runtime/SettingsMenu.h. 프레임워크 구현/ImGui를 포함하지 않음. upstream 권리 조건 별도 적용 |
 | SKSE | 인터페이스 및 CommonLib 의존성 | 게임 확장 환경. 원본 설치 프로그램과 DLL을 포함하지 않음 |
 | nlohmann/json, fmt, spdlog, DirectXTK, rapidcsv | 빌드 의존성 | 소스/빌드 환경은 개발자가 설치. 확보된 라이선스 문서는 licenses에 포함. 새 바이너리 배포 시 해당 버전의 조건도 확인 필요 |
+| Sky Inspector / Hotmap | Facial Studio와 Dance Studio가 얼굴 OpenGL 렌더러와 FaceGen 처리를 공유 | 사용자에게 제공된 GPL-3.0 소스의 출처와 변경 이력은 `facial_studio/Notices/HOTMAP-NOTICE.md` 및 같은 폴더의 별도 고지 참조 |
 | HKX2E.dll | 편집기 외부 참조 | 바이너리·소스 미포함. 실제 편집기 입력 해시는 docs/external-editor-inputs.json에 기록. 사용한 로컬 수정본의 원본 소스/재배포 조건은 추가 확인 필요 |
 | Matcher.dll | 압축 모션 디코더 | 편집기에서 MotionEditor.Core.SplinePreview.Decode를 호출. 원본 소스 위치를 이번 공개 준비 과정에서 확보하지 못함. 바이너리 미포함. 편집기 의존성 소스 공개가 완결됐다고 주장하지 않음 |
 | MemoryPack.Core, Riok.Mapperly.Abstractions | 편집기 외부 참조 | 바이너리 미포함. 정확한 릴리스 입력 해시 기록. 원본 패키지의 개별 조건 적용 |

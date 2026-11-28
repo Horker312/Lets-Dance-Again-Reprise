@@ -4,9 +4,13 @@
   <OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
   <UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
   <AssemblyName>DanceStudio</AssemblyName><Version>$(DanceStudioVersion)</Version>
+  <CETCompat>false</CETCompat><AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   <NuGetAudit>false</NuGetAudit><RestoreIgnoreFailedSources>true</RestoreIgnoreFailedSources>
  </PropertyGroup>
  <ItemGroup><ProjectReference Include="../face_assets/FaceAssets.csproj"/><ProjectReference Include="../facial_studio/Shared/FacialPresets.csproj" />
+  <Page Include="../facial_studio/App/DialogTheme.xaml" Link="DialogTheme.xaml" />
+  <Compile Include="../facial_studio/App/OpenGl/*.cs" Link="OpenGl/%(Filename)%(Extension)" />
+  <EmbeddedResource Include="../facial_studio/App/OpenGl/*.glsl" LogicalName="FacialStudio.OpenGl.%(Filename)%(Extension)" />
   <EmbeddedResource Include="Resources/Locales/ko.json" LogicalName="DanceStudio.Locale.ko.json" />
   <EmbeddedResource Include="Resources/Locales/en.json" LogicalName="DanceStudio.Locale.en.json" />
   <EmbeddedResource Include="Resources/skeleton_female.hkx" LogicalName="DanceStudio.DefaultSkeleton.hkx" />

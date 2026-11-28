@@ -2,72 +2,151 @@ using System.IO;
 using System.Windows.Documents;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Input;
-using System.Windows.Media;
-using System.Windows.Media.Media3D;
+using FacialStudio.OpenGl;
 using Microsoft.Win32;
 using FacialPresets;
 using FaceAssets;
 namespace FacialStudio;
 public sealed partial class FacePreview:DockPanel {
  public FaceAssetPanel Assets{get;}
- readonly List<Expander> resourcePanels=[];
- readonly Dictionary<Expander,(Visibility Visibility,bool Expanded)> resourcePanelState=[];
- bool clipEditing;
+ readonly Expander advanced=new();
+
  public double MinimumDisplayHeight{get{double overhead=0;foreach(UIElement child in Children)if(!ReferenceEquals(child,viewport)&&child.Visibility!=Visibility.Collapsed){child.Measure(new Size(Math.Max(1,ActualWidth),double.PositiveInfinity));overhead+=child.DesiredSize.Height;}return Math.Max(MinHeight,viewport.MinHeight+overhead);}}
  // Keep the same controls and resource objects. Collapsed removes the complete
  // dock slot, including the header, content, margins and expander toggle.
- public void SetClipEditing(bool value){if(clipEditing==value)return;clipEditing=value;if(value){foreach(var panel in resourcePanels){resourcePanelState[panel]=(panel.Visibility,panel.IsExpanded);panel.Visibility=Visibility.Collapsed;}}else{foreach(var panel in resourcePanels)if(resourcePanelState.TryGetValue(panel,out var state)){panel.IsExpanded=state.Expanded;panel.Visibility=state.Visibility;}resourcePanelState.Clear();}}
+ public void SetClipEditing(bool value){advanced.Visibility=value?Visibility.Collapsed:Visibility.Visible;}
  RaceMenuImport.Result? lastImport;string? resourceRoot;readonly TextBox importDetails=new(){IsReadOnly=true,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,MaxHeight=140};
- readonly TextBlock importSummary=new(){TextWrapping=TextWrapping.Wrap};readonly CheckBox hair=new(){IsChecked=true};readonly CheckBox skinColor=new(){IsChecked=SkinPreviewColor.ReadPreference()};
- FaceScene? textured;Preset? current;MorphResources? morphResources;readonly HashSet<string> searched=new(StringComparer.OrdinalIgnoreCase);public FaceScene? Scene=>textured;public string ResourceDetail {get;private set;}="";
- readonly Viewport3D viewport=new();readonly PerspectiveCamera camera=new(){FieldOfView=40};readonly TextBlock status=new(){Text=L.T("실제 얼굴 TRI를 불러오세요. 무텍스처 형상 미리보기입니다."),TextWrapping=TextWrapping.Wrap};
- readonly Model3DGroup models=new();readonly List<TriFace> parts=[];readonly List<GeometryModel3D> shapes=[];double yaw=Math.PI,pitch,distance=50;Point last;bool dragging;Point3D center;
+ readonly TextBlock importSummary=new(){TextWrapping=TextWrapping.Wrap};readonly CheckBox hair=new(){IsChecked=true};
+ FaceScene? textured;Preset? current;Morph? currentSolo;MorphResources? morphResources;readonly HashSet<string> searched=new(StringComparer.OrdinalIgnoreCase);public FaceScene? Scene=>textured;public string ResourceDetail {get;private set;}="";
+ readonly FaceSurface viewport=new(){MinHeight=180};
+ readonly TextBlock status=new(){Text=L.T("얼굴을 불러오세요."),TextWrapping=TextWrapping.Wrap};
+ TriInspectionWindow? inspector;
+
+ public string OpenGlDiagnostics=>viewport.Diagnostics;
+ internal FaceSurface RenderSurface=>viewport;
  public FacePreview(){
- Assets=new FaceAssetPanel(SetScene,L.T){Header=L.T("수동 리소스 연결"),IsExpanded=false};SetDock(Assets,Dock.Bottom);Children.Add(Assets);resourcePanels.Add(Assets);
+ StartupLog.Stage("FacePreview constructor body entered");
+ Assets=new FaceAssetPanel(SetScene,L.T,alwaysShowFace:true,morphChanged:RefreshMorphBindings,themeDialog:ThemeAssetDialog){Header=L.T("수동 리소스 연결"),IsExpanded=false};
  var buttons=new WrapPanel();SetDock(buttons,Dock.Top);Children.Add(buttons);
  Button Make(string name,Action action){var b=new Button{Content=L.T(name),Padding=new Thickness(5),Margin=new Thickness(2)};b.Click+=(_,_)=>{try{action();}catch(Exception e){status.Text=L.T("로딩 실패: ")+e.Message;importDetails.Text=e.ToString()+"\n"+importDetails.Text;}};return b;}
- buttons.Children.Add(Make("RaceMenu 프리셋 불러오기",OpenRaceMenu));hair.Content=L.T("머리카락 표시");hair.Margin=new Thickness(8,3,8,3);hair.Click+=(_,_)=>{if(textured!=null){textured.ShowHair=hair.IsChecked==true;RebuildVisual();}};buttons.Children.Add(hair);buttons.Children.Add(Make("정면 보기",()=>{yaw=Math.PI;pitch=0;Camera();}));buttons.Children.Add(Make("얼굴 중심 재설정",FitScene));skinColor.Content=L.T("피부색 표시 보정");skinColor.ToolTip=L.T("미리보기의 피부색을 밝게 표시합니다. 게임 셰이더의 정확한 재현은 아니며 원본 DDS는 변경하지 않습니다.");skinColor.Margin=new Thickness(8,3,8,3);buttons.Children.Add(skinColor);skinColor.Click+=(_,_)=>{try{if(textured!=null){SkinPreviewColor.Apply(textured,skinColor.IsChecked==true);RebuildVisual();}SkinPreviewColor.SavePreference(skinColor.IsChecked==true);}catch(Exception e){status.Text=L.T("피부색 표시 설정 오류: ")+e.Message;}};
- InitializeImporter(buttons);InitializeResourceRoot();var fallback=new WrapPanel();fallback.Children.Add(Make("리소스 Data 폴더",ChooseRoot));fallback.Children.Add(rootDisplay);fallback.Children.Add(Make("얼굴 TRI 열기",()=>Load(false)));fallback.Children.Add(Make("눈·입 부위 TRI 추가",()=>Load(true)));fallback.Children.Add(Make("확장 모프 TRI 추가",Overlay));var manual=new Expander{Header=L.T("TRI 단독 미리보기 · 경로 변경"),Content=fallback};SetDock(manual,Dock.Bottom);Children.Add(manual);resourcePanels.Add(manual);
- var diagnostics=new StackPanel();diagnostics.Children.Add(Make("진단 결과 저장",SaveDiagnostics));diagnostics.Children.Add(importDetails);var detail=new Expander{Header=L.T("상세 진단"),Content=diagnostics};SetDock(detail,Dock.Bottom);Children.Add(detail);resourcePanels.Add(detail);
- var overview=new Expander{Header=L.T("얼굴 불러오기 결과"),Content=importSummary,IsExpanded=false};SetDock(overview,Dock.Top);Children.Add(overview);
- SetDock(status,Dock.Bottom);Children.Add(status);Children.Add(viewport);viewport.MinHeight=180;viewport.Camera=camera;viewport.SizeChanged+=(_,_)=>Camera();
-  models.Children.Add(new AmbientLight(Color.FromRgb(110,110,110)));models.Children.Add(new DirectionalLight(Colors.White,new Vector3D(-1,-1,2)));viewport.Children.Add(new ModelVisual3D{Content=models});
-  viewport.MouseLeftButtonDown+=(_,e)=>{dragging=true;last=e.GetPosition(viewport);viewport.CaptureMouse();};viewport.MouseLeftButtonUp+=(_,_)=>{dragging=false;viewport.ReleaseMouseCapture();};viewport.LostMouseCapture+=(_,_)=>dragging=false;viewport.MouseLeave+=(_,_)=>{dragging=false;if(viewport.IsMouseCaptured)viewport.ReleaseMouseCapture();};viewport.Unloaded+=(_,_)=>{dragging=false;if(viewport.IsMouseCaptured)viewport.ReleaseMouseCapture();};
-  viewport.MouseMove+=(_,e)=>{if(!dragging)return;if(e.LeftButton!=MouseButtonState.Pressed){dragging=false;viewport.ReleaseMouseCapture();return;}var p=e.GetPosition(viewport);(yaw,pitch)=PreviewOrbit.Drag(yaw,pitch,p-last);last=p;Camera();};viewport.MouseWheel+=(_,e)=>{distance=Math.Clamp(distance*Math.Exp(-e.Delta*.001),.5,10000);Camera();e.Handled=true;};
+ buttons.Children.Add(Make("RaceMenu 프리셋 불러오기",OpenRaceMenu));
+ var triButton=Make("사용자 TRI 추가",()=>{
+  if(!HasFace)status.Text=L.T("TRI를 적용할 얼굴이 없습니다. RaceMenu 프리셋 또는 얼굴 NIF를 먼저 불러오세요.");
+  else if(Importing)status.Text=L.T("얼굴 불러오기가 끝난 뒤 TRI를 추가하세요.");
+  else Assets.PickManualTris(Window.GetWindow(this),message=>{if(!importerClosed)status.Text=message;});
+ });buttons.Children.Add(triButton);ExplorerFileDrop.Bind(triButton,paths=>paths.All(p=>ExplorerFileDrop.Ends(p,".tri")),ImportDroppedTris,e=>status.Text=L.T(e.Message));
+ hair.Content=L.T("머리카락 표시");hair.Margin=new Thickness(8,3,8,3);hair.VerticalAlignment=VerticalAlignment.Center;
+ hair.Click+=(_,_)=>{if(textured!=null){textured.ShowHair=hair.IsChecked==true;viewport.SetHair(textured.ShowHair);}};
+ buttons.Children.Add(hair);
+ var align=Make("정렬하기",()=>{viewport.Yaw=MathF.PI;viewport.Pitch=0;FitScene();});
+ align.ToolTip=L.T("얼굴을 정면으로 돌리고 화면에 맞춥니다.");
+ buttons.Children.Add(align);
+ var fov=new Slider{Minimum=25,Maximum=75,Value=viewport.FieldOfView,Width=76,
+  VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(3,0,6,0),ToolTip=L.T("미리보기 시야각")};
+ System.Windows.Automation.AutomationProperties.SetName(fov,L.T("미리보기 시야각"));
+ fov.ValueChanged+=(_,e)=>{viewport.FieldOfView=(float)e.NewValue;viewport.Redraw();};
+ var fovControls=new StackPanel{Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
+ fovControls.Children.Add(new TextBlock{Text="FOV",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(5,0,0,0)});
+ fovControls.Children.Add(fov);buttons.Children.Add(fovControls);
+ InitializeImporter(buttons);
+ ShowResourceRoot();
+ var paths=new WrapPanel();var rootButton=Make("리소스 Data 폴더",ChooseRoot);paths.Children.Add(rootButton);ExplorerFileDrop.BindAsync(rootButton,files=>files.Length==1&&Directory.Exists(files[0]),async files=>{await ChangeResourceRootAsync(files[0]);},e=>status.Text=L.T(e.Message));paths.Children.Add(rootDisplay);
+ var resourceSettings=new Expander{Header=L.T("리소스 경로 설정"),Content=paths};
+ var diagnostics=new StackPanel();diagnostics.Children.Add(Make("진단 결과 저장",SaveDiagnostics));diagnostics.Children.Add(importDetails);diagnostics.Children.Add(BuildPartInspection());var detail=new Expander{Header=L.T("상세 진단"),Content=diagnostics};
+ var overview=new Expander{Header=L.T("얼굴 불러오기 결과"),Content=importSummary,IsExpanded=false};
+ var settings=new StackPanel();
+ foreach(var panel in new UIElement[]{overview,detail,Assets,Make("TRI 단독 검사",()=>ShowTriInspector()),resourceSettings})settings.Children.Add(panel);
+ advanced.Header=L.T("고급 기능");advanced.Content=new ScrollViewer{Content=settings,MaxHeight=210,VerticalScrollBarVisibility=ScrollBarVisibility.Auto};
+ SetDock(advanced,Dock.Bottom);Children.Add(advanced);
+ var graphicsError=new TextBlock{Visibility=Visibility.Collapsed,TextWrapping=TextWrapping.Wrap};
+ viewport.Failed+=detail=>{graphicsError.Text=L.T("OpenGL 3.3 미리보기를 시작할 수 없습니다. 그래픽 드라이버를 확인해 주세요.");graphicsError.Visibility=Visibility.Visible;importDetails.Text+= "\nOpenGL: "+detail;};
+ SetDock(status,Dock.Bottom);Children.Add(status);
+ SetDock(graphicsError,Dock.Bottom);Children.Add(graphicsError);
+ Children.Add(viewport);
  }
- public RaceMenuImport.Result LoadRaceMenu(string path,string root,bool confirmed=false,string? exported=null){if(Importing)CancelImport();var result=RaceMenuImport.Load(path,root,confirmed,exported);lastImport=result;resourceRoot=root;result.Scene.ShowHair=hair.IsChecked==true;Assets.AdoptScene(result.Scene);Assets.SetPreviewEnabled(true);ShowImport(result);return result;}
- void ShowImport(RaceMenuImport.Result result){importDetails.Text=result.Summary;var report=ImportOverview.Describe(result.Scene,result.Messages);importSummary.Inlines.Clear();foreach(var item in report){var run=new Run(L.T(item.Label)+": "+L.T(item.State));ToolTipService.SetToolTip(run,item.Detail);importSummary.Inlines.Add(run);importSummary.Inlines.Add(new LineBreak());}if(preparedImport?.Result==result)foreach(var notice in preparedImport.Notices.Where(n=>n.Severity!=ImportSeverity.Information)){importSummary.Inlines.Add(new LineBreak());importSummary.Inlines.Add(new Run(NoticeText(notice)));}status.Text=L.F("얼굴 연결 · 표정 TRI {0}개 · 텍스처 {1}/{2}개",result.Scene.Parts.Where(p=>p.Tri!=null).SelectMany(p=>p.Tri!.Morphs.Keys).Distinct(StringComparer.OrdinalIgnoreCase).Count(),result.Scene.Parts.Count(p=>p.Diffuse!=null),result.Scene.Parts.Count)+"\n"+L.T(report.Any(r=>r.Label=="눈"&&r.State.Contains("누락"))?"눈 리소스 누락 · 얼굴 불러오기가 완전하지 않습니다.":"얼굴 연결됨 · 얼굴형·재질의 제한은 결과에서 확인하세요.");}
- void SaveDiagnostics(){var d=new SaveFileDialog{Filter="Text|*.txt",FileName="Facial-Studio-face-diagnostics.txt"};if(d.ShowDialog(Window.GetWindow(this))==true)File.WriteAllText(d.FileName,(lastImport==null?importSummary.Text:string.Join("\n",ImportOverview.Describe(lastImport.Scene,lastImport.Messages).Select(i=>L.T(i.Label)+": "+L.T(i.State)+"\n"+i.Detail)))+"\n\n"+importDetails.Text);}
+ static void ThemeAssetDialog(Window dialog){
+  DanceStudio.StudioTheme.Window(dialog);
+  dialog.Resources.MergedDictionaries.Add(new(){Source=new Uri("/FacialStudio;component/DialogTheme.xaml",UriKind.Relative)});
+ }
+ public RaceMenuImport.Result LoadRaceMenu(string path,string root,bool confirmed=false,string? exported=null){if(Importing)CancelImport();var result=RaceMenuImport.Load(path,root,confirmed,exported);if(result.Scene.Parts.Count==0)return result;lastImport=result;resourceRoot=root;result.Scene.ShowHair=hair.IsChecked==true;Assets.AdoptPresetScene(result.Scene);return result;}
+ void ShowImport(RaceMenuImport.Result result){importDetails.Text=result.Summary+"\n"+string.Join("\n",result.Scene.Warnings.Except(result.Messages));var report=ImportOverview.Describe(result.Scene,result.Messages);importSummary.Inlines.Clear();foreach(var item in report){var run=new Run(L.T(item.Label)+": "+L.T(item.State));ToolTipService.SetToolTip(run,item.Detail);importSummary.Inlines.Add(run);importSummary.Inlines.Add(new LineBreak());}if(preparedImport?.Result==result)foreach(var notice in preparedImport.Notices.Where(ShowNotice)){importSummary.Inlines.Add(new LineBreak());importSummary.Inlines.Add(new Run(NoticeText(notice)));}RefreshConnectionSummary();}
+ bool ShowNotice(ImportNotice notice)=>notice.Severity!=ImportSeverity.Information&&
+  (notice.Code!="tri-missing"||textured!.Parts.Any(p=>p.Name==notice.Detail&&
+   AutomaticFaceImport.Part(p.HeadPartType)==notice.Area&&!p.MorphNames.Any()));
+ void RefreshConnectionSummary(){
+  var scene=textured;
+  if(scene?.Parts.Count>0){
+   int warnings=ReferenceEquals(preparedImport?.Result.Scene,scene)?preparedImport!.Notices.Count(ShowNotice)+scene.TriConnectionIssues:0;
+   if(!ReferenceEquals(preparedImport?.Result.Scene,scene))
+    warnings=scene.Parts.Count(p=>p.VisibleInPreview && (p.Diffuse==null || (!p.MorphNames.Any()&&(p.HeadPartType==1||p.Lighting.Type==4||p.ExpressionTriReference.Length>0))))+scene.TriConnectionIssues;
+   int names=scene.Parts.SelectMany(p=>p.MorphNames).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+   status.Text=L.F("얼굴 연결 완료 · 표정 모프 {0}종 · 기본 DDS {1}/{2} · 경고 {3}",names,scene.Parts.Count(p=>p.VisibleInPreview&&p.Opacity>0&&p.Diffuse!=null),scene.Parts.Count(p=>p.VisibleInPreview&&p.Opacity>0),warnings);
+   if(ImportOverview.Describe(scene,scene.Warnings).Any(i=>i.Label=="텍스처"&&i.State=="부분 적용"))status.Text+=" · "+L.T("부분 적용");
+   if(scene.ManualTriCount>0)status.Text+=" · "+L.F("사용자 TRI {0}개 연결됨",scene.ManualTriCount);
+  }else status.Text=L.T("얼굴을 불러오세요.");
+ }
+ void SaveDiagnostics(){var d=new SaveFileDialog{Filter="Text|*.txt",FileName="Facial-Studio-face-diagnostics.txt"};if(d.ShowDialog(Window.GetWindow(this))==true)File.WriteAllText(d.FileName,BuildFaceDiagnostics());}
+ internal string BuildFaceDiagnostics()=>(lastImport==null?importSummary.Text:string.Join("\n",ImportOverview.Describe(lastImport.Scene,lastImport.Messages).Select(i=>L.T(i.Label)+": "+L.T(i.State)+"\n"+i.Detail)))+
+  "\n\n"+importDetails.Text+"\n\n"+FacePartDiagnostics.DescribeAssembly(textured?.Parts)+"\n\n"+string.Join("\n\n",textured?.Parts.Select(FacePartDiagnostics.Describe)??[])+"\n\n"+viewport.MaterialDiagnostics+"\n\n"+ImportFiles.BuildIdentity;
+ public void ImportDroppedTris(string[] paths){if(Importing){status.Text=L.T("얼굴 불러오기가 끝난 뒤 TRI를 추가하세요.");return;}Assets.ImportDroppedTris(paths,Window.GetWindow(this),message=>{if(!importerClosed)status.Text=message;});}
  async void ChooseRoot(){var d=new OpenFolderDialog{Title=L.T("게임 Data 또는 추출한 리소스 폴더 선택")};if(RecentDialogPaths.Folder(d,Window.GetWindow(this),"facial-resource-root",resourceRoot)){await ChangeResourceRootAsync(d.FolderName);}else importProgress.Text=L.T("폴더 선택을 취소했습니다. 기존 설정은 유지됩니다.");}
  public Task<bool> ReconnectRoot(string root)=>ChangeResourceRootAsync(root);
  void InitializeResources(){if(textured==null)return;if(stagedMorphResources!=null&&ReferenceEquals(stagedResources,textured.Resources)){morphResources=stagedMorphResources;stagedMorphResources=null;searched.UnionWith(stagedMorphNames);ResourceDetail=string.Join("\n",morphResources.Notes);return;}try{if(textured.Resources!=null){morphResources=new MorphResources(textured.Resources);ResourceDetail=string.Join("\n",morphResources.Notes);}}catch(Exception e){ResourceDetail=e.Message;}}
+ public bool CustomTriSet=>textured?.CustomTriSet==true;
  public IEnumerable<(string Category,string Name)> DeclaredMorphs=>morphResources?.Declared??[];
+ internal string DescribeTriSources(string morph)=>string.Join("\n",(textured?.ManualSources(morph)??[]).Select(e=>
+  L.F(e.Active?"활성 사용자 TRI · {0} · {1}":"이전 사용자 TRI · {0} · {1}",e.Part,e.Path)));
  public IEnumerable<string> RegistryPaths(){foreach(string root in new[]{resourceRoot,textured?.Resources?.Root}.OfType<string>().Distinct())yield return Path.Combine(root,"SKSE","Plugins","DanceStudio.MFEE.catalog.json");yield return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments),"My Games","Skyrim Special Edition","SKSE","DanceStudio.MFEE.catalog.json");}
- public bool EnsureMorph(Morph morph,bool retry=false){if(Supports(morph))return true;if(morph.Backend!="MFEE"||textured==null)return Supports(morph);if(!retry&&!searched.Add(morph.Name))return Supports(morph);searched.Add(morph.Name);try{morphResources??=textured.Resources==null?null:new MorphResources(textured.Resources);var result=(morphResources??new MorphResources(new GameResources(Path.GetDirectoryName(textured.Parts[0].Source)!))).Connect(textured,morph.Name);ResourceDetail=result.ToString();importDetails.Text=(ResourceDetail+"\n"+importDetails.Text)[..Math.Min(32768,ResourceDetail.Length+1+importDetails.Text.Length)];if(result.Attached>0){textured.InvalidateGeometry();Update(current,null);}}catch(Exception e){ResourceDetail=e.Message;importDetails.Text=e.Message;}return Supports(morph);}
- public void ChooseTri(){if(!clipEditing)Assets.IsExpanded=true;Assets.SelectTri();}
- public string PreviewState(Morph morph)=>L.T(Supports(morph)?"미리보기 가능":HasFace?"미리보기용 모프를 찾지 못함":"얼굴을 먼저 불러오세요.");
- string? ChooseExport(string slot,string root){var candidates=ExportedFace.Candidates(slot,root);if(candidates.Count==0)return null;
-  var dialog=new NifPickerDialog(candidates){Owner=Window.GetWindow(this)};return dialog.ShowDialog()==true?dialog.SelectedPath:null;
- }
+ public bool EnsureMorph(Morph morph,bool retry=false){if(morph.Backend!="MFEE"||textured==null||CustomTriSet)return Supports(morph);if(!retry&&!searched.Add(morph.Name))return Supports(morph);searched.Add(morph.Name);try{morphResources??=textured.Resources==null?null:new MorphResources(textured.Resources);var result=(morphResources??new MorphResources(new GameResources(Path.GetDirectoryName(textured.Parts[0].Source)!))).Connect(textured,morph.Name);ResourceDetail=result.ToString();importDetails.Text=(ResourceDetail+"\n"+importDetails.Text)[..Math.Min(32768,ResourceDetail.Length+1+importDetails.Text.Length)];if(result.Attached>0){textured.InvalidateGeometry();Update(current,currentSolo);RefreshConnectionSummary();}}catch(Exception e){ResourceDetail=e.Message;importDetails.Text=e.Message;}return Supports(morph);}
+ public string PreviewState(Morph morph)=>L.T(IsMorphConnected(morph)?"연결됨":"연결 안됨");
  async void OpenRaceMenu(){var d=new OpenFileDialog{Filter="RaceMenu preset|*.jslot"};if(RecentDialogPaths.Open(d,Window.GetWindow(this),RecentDialogPaths.Groups.FaceProfile))await ImportRaceMenuAsync(d.FileName);}
- void RebuildVisual(){while(models.Children.Count>2)models.Children.RemoveAt(2);if(textured!=null)models.Children.Add(textured.CreateVisual());}
-
- string? Choose(){var d=new OpenFileDialog{Filter=L.T("얼굴 메시·모프 (FRTRI003)|*.tri")};return RecentDialogPaths.Open(d,Window.GetWindow(this),RecentDialogPaths.Groups.FaceTri)?d.FileName:null;}
- void Load(bool add){var path=Choose();if(path!=null)LoadFile(path,add);}
- public void LoadFile(string path,bool add=false){if(Importing)CancelImport();var face=TriFace.Read(path);if(face.Indices.Length==0)throw new InvalidOperationException(L.T("기본 얼굴에는 삼각형이 필요합니다."));if(add&&parts.Sum(p=>(long)p.Vertices.Length*p.Morphs.Count)+(long)face.Vertices.Length*face.Morphs.Count>4000000)throw new InvalidOperationException(L.T("미리보기 리소스 합계가 너무 큽니다."));if(add&&parts.Count>=16)throw new InvalidOperationException(L.T("최대 16개 부위를 지원합니다."));Assets.SetPreviewEnabled(false);if(!add){parts.Clear();shapes.Clear();while(models.Children.Count>2)models.Children.RemoveAt(2);}parts.Add(face);
-  var material=new DiffuseMaterial(new SolidColorBrush(Color.FromRgb(206,176,153)));var shape=new GeometryModel3D{Material=material,BackMaterial=material};shapes.Add(shape);models.Children.Add(shape);var xs=parts[0].Vertices.Select(p=>p.X);var ys=parts[0].Vertices.Select(p=>p.Y);var zs=parts[0].Vertices.Select(p=>p.Z);center=new((xs.Min()+xs.Max())/2,(zs.Min()+zs.Max())/2,-(ys.Min()+ys.Max())/2);distance=Math.Max(1,Math.Max(xs.Max()-xs.Min(),zs.Max()-zs.Min())*2.5);Camera();Update(null,null);LoadedResources?.Invoke();
+ internal TriInspectionWindow ShowTriInspector(){
+  if(inspector!=null){inspector.Activate();return inspector;}
+  var window=new TriInspectionWindow{Owner=Window.GetWindow(this)};
+  window.Closed+=(_,_)=>inspector=null;
+  window.Show();
+  return inspector=window;
  }
- void Overlay(){if(parts.Count==0)throw new InvalidOperationException(L.T("기본 얼굴을 먼저 여세요."));var path=Choose();if(path==null)return;var extra=TriFace.Read(path);if(parts.Sum(p=>(long)p.Vertices.Length*p.Morphs.Count)+(long)extra.Vertices.Length*extra.Morphs.Count>4000000)throw new InvalidOperationException(L.T("미리보기 리소스 합계가 너무 큽니다."));bool allow=false;if(parts[0].SameTopology(extra)&&!parts[0].SameReference(extra)){if(MessageBox.Show(L.T("면과 정점 순서 구조는 같지만 기본 형상이 다릅니다. 리소스 제작자가 호환을 명시한 경우에만 추가하세요. 확장 모프를 적용할까요?"), L.T("호환성 미확인"),MessageBoxButton.YesNo)!=MessageBoxResult.Yes)return;allow=true;}parts[0].AddMorphs(extra,allow);LoadedResources?.Invoke();}
  public event Action? LoadedResources;
- void Camera(){var offset=PreviewOrbit.Offset(yaw,pitch,distance*Math.Max(1,viewport.ActualWidth/Math.Max(1,viewport.ActualHeight)));camera.Position=center+offset;camera.LookDirection=-offset;camera.UpDirection=new(0,1,0);camera.NearPlaneDistance=Math.Max(.01,distance/1000);camera.FarPlaneDistance=distance*100;}
- void SetScene(FaceScene? scene){if(!committingImport&&Importing)CancelImport();if(scene?.JslotPath==null){lastImport=null;importSummary.Text="";importDetails.Text="";}else if(!ReferenceEquals(lastImport?.Scene,scene))lastImport=new(scene,scene.Warnings.ToList(),0,0);hair.IsChecked=scene?.ShowHair??true;bool changed=!ReferenceEquals(textured,scene);textured=scene;if(changed){morphResources=null;searched.Clear();InitializeResources();}if(scene!=null)SkinPreviewColor.Apply(scene,skinColor.IsChecked==true);while(models.Children.Count>2)models.Children.RemoveAt(2);if(scene!=null)models.Children.Add(scene.CreateVisual());else foreach(var shape in shapes)models.Children.Add(shape);FitScene();Update(current,null);if(lastImport!=null)ShowImport(lastImport);LoadedResources?.Invoke();QueueManualResourceConnection(scene);}
- void FitScene(){var bounds=textured?.Parts.FirstOrDefault(p=>p.HeadPartType==1)?.Mesh.Bounds??models.Bounds;if(bounds.IsEmpty)return;center=new(bounds.X+bounds.SizeX/2,bounds.Y+bounds.SizeY/2,bounds.Z+bounds.SizeZ/2);distance=Math.Max(1,Math.Max(bounds.SizeX,bounds.SizeY)*2.3);Camera();}
- public bool Supports(Morph morph){if(morph.Backend=="MFG"&&morph.Id.StartsWith("modifier:")&&int.TryParse(morph.Id.Split(':')[1],out int modifier)&&modifier>=14)return false;string? n=morph.Backend=="MFG"?TriFace.MfgName(morph.Id):morph.Name;return n!=null&&(textured!=null?textured.Parts.Any(p=>p.Tri?.Morphs.ContainsKey(n)==true):parts.Any(p=>p.Morphs.ContainsKey(n)));}
- public IEnumerable<string> AvailableNames=>(textured!=null?textured.Parts.Where(p=>p.Tri!=null).SelectMany(p=>p.Tri!.Morphs.Keys):parts.SelectMany(p=>p.Morphs.Keys)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x);
- public bool HasFace=>textured!=null||parts.Count>0;
- public void Update(Preset? preset,Morph? solo){current=preset;if(textured!=null){if(solo!=null&&preset!=null){var copy=FacialTimeline.Copy(preset);foreach(var c in copy.Channels.Values)c.Morphs.RemoveAll(m=>m.Backend!=solo.Backend||m.Id!=solo.Id);textured.Apply(copy);}else textured.Apply(preset);if(textured.JslotPath!=null&&lastImport!=null)return;status.Text=(textured.JslotPath!=null?L.T("부분 불러오기 · 게임 얼굴과 동일함을 보장하지 않습니다."):L.T("텍스처 NIF 미리보기 · 게임 최종 합성과 다를 수 있습니다."))+"\n"+string.Join(" / ",textured.Parts.Where(p=>p.Tri!=null).Select(p=>p.Name));return;}var morphs=preset?.Channels.Values.SelectMany(c=>c.Morphs).Where(m=>m.Enabled&&(solo==null||m==solo)).ToList()??[];var visible=solo==null&&preset!=null?MorphSelection.Resolve(preset,true):morphs;var weights=visible.Select(m=>(name:m.Backend=="MFG"?TriFace.MfgName(m.Id):m.Name,weight:m.Strength/100)).Where(x=>x.name!=null).GroupBy(x=>x.name!,StringComparer.OrdinalIgnoreCase).Select(g=>(g.Key,Math.Clamp(g.Max(x=>x.weight),0,1))).ToList();
-  for(int i=0;i<parts.Count;i++){var points=parts[i].Evaluate(weights);var geometry=new MeshGeometry3D{Positions=new Point3DCollection(points.Select(p=>new Point3D(p.X,p.Z,-p.Y))),TriangleIndices=new Int32Collection(parts[i].Indices)};shapes[i].Geometry=geometry;}
-  if(parts.Count>0)status.Text=L.F("실제 TRI: {0} 부위 / {1} 정점 · 드래그 회전 / 휠 확대\n미지원 지정 모프: {2}. MFEE 등록 여부는 게임에서 별도 확인. 피부·눈·대사 합성 미재현.",parts.Count,parts.Sum(p=>p.Vertices.Length),morphs.Count(m=>!Supports(m)));
+ void RefreshMorphBindings(){
+  if(!committingImport&&Importing)CancelImport();
+  Update(current,currentSolo);
+  if(lastImport!=null)ShowImport(lastImport);else RefreshConnectionSummary();
+  LoadedResources?.Invoke();
+ }
+ void SetScene(FaceScene? scene){
+  if(!committingImport&&Importing)CancelImport();
+  if(scene==null){lastImport=null;importSummary.Text="";importDetails.Text="";}
+  else if(scene.JslotPath==null)lastImport=new(scene,scene.Warnings.ToList(),0,0);
+  else if(!ReferenceEquals(lastImport?.Scene,scene))lastImport=new(scene,scene.Warnings.ToList(),0,0);
+  hair.IsChecked=scene?.ShowHair??true;
+  bool changed=!ReferenceEquals(textured,scene);
+  textured=scene;RefreshRacePicker(scene);
+  if(changed){RefreshInspection(scene);morphResources=null;searched.Clear();InitializeResources();}
+  viewport.SetScene(scene?.Parts??[],scene?.ShowHair??true);
+  if(changed)FitScene();
+  Update(current,currentSolo);if(lastImport!=null)ShowImport(lastImport);else RefreshConnectionSummary();
+  LoadedResources?.Invoke();QueueManualResourceConnection(scene);
+ }
+ void FitScene(){
+  if(textured==null)return;
+  var candidates=textured.Parts;
+  var head=candidates.FirstOrDefault(p=>p.HeadPartType==1)
+   ??candidates.Where(p=>p.Lighting.Type==4).MaxBy(p=>p.Reference.Length);
+  viewport.Fit(head==null?candidates:[head]);
+ }
+ public bool Supports(Morph morph){if(morph.Backend=="MFG"&&morph.Id.StartsWith("modifier:")&&int.TryParse(morph.Id.Split(':')[1],out int modifier)&&modifier>=14)return false;return IsMorphConnected(morph);}
+ public bool IsMorphConnected(Morph morph){string? n=morph.Backend=="MFG"?TriFace.MfgName(morph.Id):morph.Name;return n!=null&&textured?.Parts.Any(p=>p.HasMorph(n))==true;}
+ public IEnumerable<string> AvailableNames=>(textured?.Parts.SelectMany(p=>p.MorphNames)??[]).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(x=>x);
+ public bool HasFace=>textured?.Parts.Count>0;
+ public void Update(Preset? preset,Morph? solo){
+  current=preset;currentSolo=solo;
+  if(textured==null)return;
+  if(solo!=null&&preset!=null){
+   var copy=FacialTimeline.Copy(preset);
+   foreach(var channel in copy.Channels.Values)channel.Morphs.RemoveAll(m=>m.Backend!=solo.Backend||m.Id!=solo.Id);
+   textured.Apply(copy);
+  }else textured.Apply(preset);
+  viewport.Redraw();
  }
 }

@@ -63,29 +63,37 @@ public sealed class SongProject {
  public bool CameraBoneManual {get;set;}
  public bool CameraForwardManual {get;set;}
  public MotionCheckOptions Verification {get;set;}=new();
+ public const long MaxProjectBytes=96L*1024*1024;
  public static JsonSerializerOptions Json {get;}=new(){WriteIndented=true,PropertyNameCaseInsensitive=true};
+ internal static JsonSerializerOptions CompactJson {get;}=new(){WriteIndented=false,PropertyNameCaseInsensitive=true};
  public void Save(string path) {
   FacialPresets.FacialTimeline.Validate(FacialTracks);
   ProjectRules.Validate(this);
   string destination=System.IO.Path.GetFullPath(path);
   if(new[]{Dance.Path,Camera.Path,Audio.Path,Skeleton}.Where(x=>!string.IsNullOrEmpty(x)&&!Rig.IsBuiltin(x)).Any(x=>string.Equals(System.IO.Path.GetFullPath(x),destination,StringComparison.OrdinalIgnoreCase)))throw new IOException(UiText.T("t0248"));
-  var copy=JsonSerializer.Deserialize<SongProject>(JsonSerializer.Serialize(this,Json))!;copy.SchemaVersion=5;foreach(var source in ProjectRelink.Paths(this))if(source.Value.Length>0&&!Rig.IsBuiltin(source.Value)&&File.Exists(source.Value))copy.SourceFingerprints[source.Key]=ProjectRelink.Fingerprint(source.Value);
+  var copy=(SongProject)MemberwiseClone();copy.Dance=CopyTrack(Dance);copy.Camera=CopyTrack(Camera);copy.Audio=CopyTrack(Audio);copy.SourceFingerprints=new(SourceFingerprints);copy.SchemaVersion=5;foreach(var source in ProjectRelink.Paths(this))if(source.Value.Length>0&&!Rig.IsBuiltin(source.Value)&&File.Exists(source.Value))copy.SourceFingerprints[source.Key]=ProjectRelink.Fingerprint(source.Value);
   string folder=System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!;
   foreach(var t in new[]{copy.Dance,copy.Camera,copy.Audio})
    if(t.Path.Length>0)t.Path=System.IO.Path.GetRelativePath(folder,t.Path);
   copy.Skeleton=Rig.IsBuiltin(copy.Skeleton)?Rig.BuiltinId:copy.Skeleton;if(!Rig.IsBuiltin(copy.Skeleton))copy.Skeleton=System.IO.Path.GetRelativePath(folder,copy.Skeleton);
-  var json=JsonSerializer.Serialize(copy,Json);if(System.Text.Encoding.UTF8.GetByteCount(json)>32*1024*1024)throw new InvalidDataException("프로젝트가 너무 큽니다.");AtomicWrite(path,json);
+  var temp=path+".tmp-"+Guid.NewGuid().ToString("N");try{using(var output=File.Create(temp)){JsonSerializer.Serialize(output,copy,CompactJson);if(output.Length>MaxProjectBytes)throw new InvalidDataException("프로젝트가 너무 큽니다.");}File.Move(temp,path,true);}finally{FileCleanup.DeleteFile(temp);}
+ }
+ static TrackEdit CopyTrack(TrackEdit track)=>new(){Path=track.Path,HkxBindingIndex=track.HkxBindingIndex,IdentityRigProof=track.IdentityRigProof,In=track.In,Out=track.Out,Start=track.Start,HoldEnd=track.HoldEnd,Speed=track.Speed};
+ // Source assets are immutable in Dance Studio; only copy editable placements and settings.
+ internal SongProject SnapshotForSave(){var copy=(SongProject)MemberwiseClone();copy.Dance=CopyTrack(Dance);copy.Camera=CopyTrack(Camera);copy.Audio=CopyTrack(Audio);copy.SourceFingerprints=new(SourceFingerprints);copy.PackageIds=new(PackageIds);copy.FacialTracks=FacialTracks.Select(FacialEdits.TimingSnapshot).ToList();copy.DanceOutputFps=new(){Mode=DanceOutputFps.Mode,Value=DanceOutputFps.Value};copy.CameraSampleFps=new(){Mode=CameraSampleFps.Mode,Value=CameraSampleFps.Value};copy.Verification=new(){PositionWarning=Verification.PositionWarning,RotationWarningDegrees=Verification.RotationWarningDegrees,ScaleWarning=Verification.ScaleWarning,FloatWarning=Verification.FloatWarning,Subdivisions=Verification.Subdivisions};return copy;}
+ static JsonDocument ReadProjectJson(FileStream file){Span<byte> bom=stackalloc byte[4];int length=file.Read(bom);file.Position=0;
+  if(length>=3&&bom[0]==0xef&&bom[1]==0xbb&&bom[2]==0xbf){file.Position=3;return JsonDocument.Parse(file);}
+  if(length>=2&&((bom[0]==0xff&&bom[1]==0xfe)||(bom[0]==0xfe&&bom[1]==0xff)||(length==4&&bom[0]==0&&bom[1]==0&&bom[2]==0xfe&&bom[3]==0xff))){using var reader=new StreamReader(file);var text=reader.ReadToEnd();if(System.Text.Encoding.UTF8.GetByteCount(text)>MaxProjectBytes)throw new InvalidDataException(UiText.T("t0249"));return JsonDocument.Parse(text);}
+  return JsonDocument.Parse(file);
  }
  public static SongProject Load(string path) {
   // Validate and read via the same handle to avoid an unchecked second open.
   using var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
-  if(file.Length>32L*1024*1024)throw new InvalidDataException(UiText.T("t0249"));
-  using var reader=new StreamReader(file);
-  var text=reader.ReadToEnd();
-  if(System.Text.Encoding.UTF8.GetByteCount(text)>32*1024*1024)throw new InvalidDataException(UiText.T("t0249"));
-  var p=JsonSerializer.Deserialize<SongProject>(text,Json)??throw new InvalidDataException(UiText.T("t0250"));
+  if(file.Length>MaxProjectBytes)throw new InvalidDataException(UiText.T("t0249"));
+  using var raw=ReadProjectJson(file);
+  var p=raw.RootElement.Deserialize<SongProject>(Json)??throw new InvalidDataException(UiText.T("t0250"));
   if(p.SchemaVersion!=5)throw new InvalidDataException(UiText.T("t0251"));
-  using var raw=JsonDocument.Parse(text);FacialPresets.JsonShape.ProjectFacials(raw.RootElement);bool Has(string n)=>raw.RootElement.EnumerateObject().Any(x=>x.Name.Equals(n,StringComparison.OrdinalIgnoreCase));if(!Has("CameraBoneManual"))p.CameraBoneManual=p.CameraBone>=0;if(!Has("CameraForwardManual"))p.CameraForwardManual=Has("CameraForward");
+  FacialPresets.JsonShape.ProjectFacials(raw.RootElement);bool Has(string n)=>raw.RootElement.EnumerateObject().Any(x=>x.Name.Equals(n,StringComparison.OrdinalIgnoreCase));if(!Has("CameraBoneManual"))p.CameraBoneManual=p.CameraBone>=0;if(!Has("CameraForwardManual"))p.CameraForwardManual=Has("CameraForward");
   if(p.SchemaVersion<4)p.FovMode="Manual";
   if(p.FovMode=="Auto")throw new InvalidDataException(UiText.T("t0252"));
   FacialPresets.FacialTimeline.Validate(p.FacialTracks);

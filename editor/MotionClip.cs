@@ -24,11 +24,29 @@ public sealed class Rig {
 
  public string Fingerprint=>Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new{Name,Names,Parents,FloatSlots,reference=Reference.Select(p=>new{t=new[]{p.T.X,p.T.Y,p.T.Z},r=new[]{p.R.X,p.R.Y,p.R.Z,p.R.W},s=new[]{p.S.X,p.S.Y,p.S.Z}})}))));
  public string? SourceReference;public string SourceHash="";
- public void EnsureSourceUnchanged(){if(SourceReference!=null&&Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(SourceBytes(SourceReference)))!=SourceHash)throw new IOException(UiText.T("t0256"));}
+ static string HashSourceFile(string path){using var stream=File.OpenRead(path);return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));}
+ public void EnsureSourceUnchanged(){if(SourceReference!=null&&(IsBuiltin(SourceReference)?Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(SourceBytes(SourceReference))):HashSourceFile(SourceReference))!=SourceHash)throw new IOException(UiText.T("t0256"));}
  public string Name="";public string SourceFormat="HKX";public bool SkeletonOnly;public int[] EvaluationOrder=[];public string[] FloatSlots=[];
  public string[] Names=[]; public short[] Parents=[]; public Pose[] Reference=[];
  public static Rig Load(string path) {
-  path=ResolveReference(path);if(!IsBuiltin(path)&&new FileInfo(path).Length>SkeletonImport.MaxBytes)throw new InvalidDataException(UiText.T("skeletonSize"));var bytes=SourceBytes(path);var r=SkeletonImport.Read(bytes,path);r.SourceReference=path;r.SourceHash=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));r.SkeletonOnly=!IsBuiltin(path);r.World(r.Reference);return r;
+  path=ResolveReference(path);
+  Rig r;
+  string hash;
+  bool isNif=false;
+  if(!IsBuiltin(path)){
+   using var stream=File.OpenRead(path);
+   Span<byte> signature=stackalloc byte[20];
+   int count=stream.ReadAtLeast(signature,signature.Length,false);
+   isNif=SkeletonImport.IsNif(signature[..count]);
+   if(!isNif&&stream.Length>SkeletonImport.MaxBytes)throw new InvalidDataException(UiText.T("skeletonSize"));
+  }
+  if(isNif)r=SkeletonImport.ReadNif(path,out hash);
+  else{
+   var bytes=SourceBytes(path);
+   r=SkeletonImport.Read(bytes,path);
+   hash=Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
+  }
+  r.SourceReference=path;r.SourceHash=hash;r.SkeletonOnly=!IsBuiltin(path);r.World(r.Reference);return r;
  }
  public Pose[] World(Pose[] local) {
   var w=new Pose[Names.Length];var matrices=new Matrix4x4[Names.Length];
@@ -44,6 +62,7 @@ public sealed class MotionClip {
  byte[] sourceSnapshot=[];
  public string SourceHash="";
  public string MappingProofFor(Rig rig)=>Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(rig.Fingerprint+":"+SourceHash)));
+ static string HashSourceFile(string path){using var stream=File.OpenRead(path);return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(stream));}
  public void EnsureSourceUnchanged(){if(!File.Exists(Path)||Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path)))!=SourceHash)throw new IOException(UiText.T("t0261"));}
 
  public string Path=""; public double Duration; public int Tracks; public int Frames=>Samples.Length;

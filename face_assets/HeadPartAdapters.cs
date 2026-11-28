@@ -15,7 +15,7 @@ public static class HeadPartAdapters {
    return adapter.Resolve(id,resources,notes,exportedName);
   }return [];
  }
- public static List<HeadPartRecords.Record> FromExport(IEnumerable<string> references,string name,GameResources resources,List<string> notes){foreach(string id in references){var found=Resolve(id,resources,notes,name);if(found.Count>0)return found;}return [];}
+ public static List<HeadPartRecords.Record> FromExport(IEnumerable<string> references,string name,GameResources resources,List<string> notes,string? presetEye=null){foreach(string id in references){var found=presetEye!=null&&id.StartsWith("ErinRace.esm|",StringComparison.OrdinalIgnoreCase)?GeneratedHeadParts.Resolve(id,resources,notes,name,presetEye):Resolve(id,resources,notes,name);if(found.Count>0)return found;}return [];}
 }
 public sealed class ErinHeadPartAdapter:IHeadPartResourceAdapter {
  // These are the Erin controller's actual plugin/log/INI ABI, not a rule for other races.

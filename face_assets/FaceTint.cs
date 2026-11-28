@@ -1,28 +1,127 @@
+using System.Numerics;
 using System.Text.Json;
 using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
-using System.Windows.Media.Media3D;
 namespace FaceAssets;
 
-// WPF albedo-only approximation. Uses the actual ordered jslot masks/colors;
-// does not reproduce Skyrim skin lighting, normal maps, ENB or shader blend modes.
+// FaceGen tint-map composition. The original diffuse is a separate input.
 public static class FaceTint {
- public static void ApplyHair(FaceScene scene,uint color){foreach(var p in scene.Parts.Where(p=>p.UsesHairTint&&p.Diffuse!=null&&p.HeadPartType is 3 or 6)){var image=p.Diffuse!;var b=Pixels(image);for(int i=0;i<b.Length;i+=4){b[i]=(byte)(b[i]*(color&255)/255);b[i+1]=(byte)(b[i+1]*((color>>8)&255)/255);b[i+2]=(byte)(b[i+2]*((color>>16)&255)/255);}var tinted=BitmapSource.Create(image.PixelWidth,image.PixelHeight,96,96,PixelFormats.Bgra32,null,b,image.PixelWidth*4);tinted.Freeze();var brush=new ImageBrush(tinted){Opacity=p.Opacity};brush.Freeze();var material=new DiffuseMaterial(brush);material.Freeze();p.Material=material;}}
- public static int Apply(FaceScene scene,JsonElement layers,GameResources resources,List<string> notes){
-  if(layers.GetArrayLength()>128)throw new System.IO.InvalidDataException("Tint layer count limit");int applied=0;
-  foreach(var part in scene.Parts.Where(p=>p.HeadPartType==1&&p.Diffuse!=null)){
-   var image=part.Diffuse!;int w=image.PixelWidth,h=image.PixelHeight;byte[] pixels=Pixels(image);
-   foreach(var layer in layers.EnumerateArray().OrderBy(l=>l.GetProperty("index").GetInt32())){
-    uint color=layer.GetProperty("color").GetUInt32();double alpha=(color>>24)/255.0;if(alpha==0)continue;string name=layer.GetProperty("texture").GetString()??"";string? path=resources.Texture(name);if(path==null){resources.Missing("textures/"+name);continue;}
-    try{var mask=DdsTexture.Load(path,true);var bytes=Pixels(mask);int mw=mask.PixelWidth,mh=mask.PixelHeight;double red=((color>>16)&255)/255.0,green=((color>>8)&255)/255.0,blue=(color&255)/255.0;bool skin=layer.GetProperty("index").GetInt32()==0;
-     for(int y=0;y<h;y++)for(int x=0;x<w;x++){int i=(y*w+x)*4,m=((y*mh/h)*mw+x*mw/w)*4;double amount=alpha*(bytes[m+2]/255.0)*(bytes[m+3]/255.0);if(amount==0)continue;double luminance=(pixels[i]+pixels[i+1]+pixels[i+2])/3.0;double Target(int c,double channel)=>skin?pixels[i+c]*channel:luminance*channel;pixels[i]=(byte)Math.Clamp(Math.Round(pixels[i]*(1-amount)+Target(0,blue)*amount),0,255);pixels[i+1]=(byte)Math.Clamp(Math.Round(pixels[i+1]*(1-amount)+Target(1,green)*amount),0,255);pixels[i+2]=(byte)Math.Clamp(Math.Round(pixels[i+2]*(1-amount)+Target(2,red)*amount),0,255);}
-     applied++;
-    }catch(Exception e){notes.Add("Tint mask rejected: "+name+": "+e.Message);}
+ // Only Hair Tint materials opt into the actor color. Exported head parts
+ // already contain their own material RGB; DDS-colored parts use their texture.
+ public static Vector3 HairColor(FacePart part) =>
+  part.PresetMaterialTint ?? (!part.ExportedMaterial && part.PresetHair is { } preset ? preset : part.Lighting.HairTint);
+
+ public static void ApplyHair(FaceScene scene,uint color)
+ {
+  var preset=new Vector3((color>>16&255)/255f,(color>>8&255)/255f,(color&255)/255f);
+  foreach(var part in scene.Parts.Where(p=>p.Lighting.Type==6&&!p.HeadPartOwnershipUnresolved)){
+   part.PresetHair=preset;
+   if(part.Diffuse is not { } image || (!part.DeclaredHair && part.HeadPartType is not (3 or 6)))continue;
+   var rgb=Vector3.Clamp(HairColor(part),Vector3.Zero,Vector3.One);
+   var pixels=Pixels(image);
+   for(int i=0;i<pixels.Length;i+=4){
+    pixels[i]=(byte)(pixels[i]*rgb.Z);
+    pixels[i+1]=(byte)(pixels[i+1]*rgb.Y);
+    pixels[i+2]=(byte)(pixels[i+2]*rgb.X);
    }
-   var composed=BitmapSource.Create(w,h,96,96,PixelFormats.Bgra32,null,pixels,w*4);composed.Freeze();var brush=new ImageBrush(composed){Opacity=part.Opacity,ViewportUnits=BrushMappingMode.Absolute,Viewport=new Rect(0,0,1,1),TileMode=TileMode.Tile,Stretch=Stretch.Fill};brush.Freeze();var material=new DiffuseMaterial(brush);material.Freeze();part.Material=material;
+   var tinted=BitmapSource.Create(image.PixelWidth,image.PixelHeight,96,96,PixelFormats.Bgra32,null,pixels,image.PixelWidth*4);
+   tinted.Freeze();
+   part.LegacyHairDiffuse=tinted;
   }
-  if(applied>0)notes.Add("Tint masks applied in index order: "+applied+" (WPF albedo approximation; Skyrim tint shader/lighting not reproduced).");return applied;
+ }
+ public static int Apply(FaceScene scene,JsonElement layers,GameResources resources,List<string> notes){
+  if(layers.ValueKind==JsonValueKind.Null)return 0;
+  if(layers.ValueKind!=JsonValueKind.Array||layers.GetArrayLength()>128){
+   notes.Add("Preset tint layers rejected: invalid layer table.");
+   return 0;
+  }
+  var saved=new Dictionary<int,(uint Color,string Texture)>();
+  foreach(var layer in layers.EnumerateArray()){
+   if(layer.ValueKind!=JsonValueKind.Object||!layer.TryGetProperty("index",out var index)||
+      index.ValueKind!=JsonValueKind.Number||!index.TryGetInt32(out int slot)||slot is <0 or >255||
+      !layer.TryGetProperty("color",out var value)||value.ValueKind!=JsonValueKind.Number||!value.TryGetUInt32(out uint color)){
+    notes.Add("Preset tint layer rejected: invalid index or ARGB value.");
+    continue;
+   }
+   if((color>>24)==0){saved.Remove(slot);continue;}
+   if(!layer.TryGetProperty("texture",out var texture)||texture.ValueKind!=JsonValueKind.String||
+      texture.GetString() is not {Length:>0 and <=1024} path){
+    notes.Add("Preset tint layer rejected: missing mask path at index "+slot);
+    continue;
+   }
+   saved[slot]=(color,path);
+  }
+  var targets=scene.Parts.Where(part=>part.VisibleInPreview&&part.HeadPartType==1&&
+      part.Lighting.Type==4&&part.Diffuse!=null).ToArray();
+  foreach(var part in targets)part.PresetFaceTint=null;
+  var reconstructed=targets.Where(part=>!HasBakedTint(part,notes)).ToArray();
+  if(saved.Count==0 || reconstructed.Length==0)return 0;
+
+  // Skyrim's FaceGen alpha blend starts at neutral grey and lerps the
+  // saved RGB over it, using opacity multiplied by the DDS red channel.
+  // Reference: community-shaders/package/Shaders/ISAlphaBlend.hlsl.
+  var masks=new List<(string Path,uint Color,int Width,int Height)>();
+  foreach(var (color,name) in saved.OrderBy(layer=>layer.Key).Select(layer=>layer.Value))
+  {
+   resources.Context.Cancellation.ThrowIfCancellationRequested();
+   try
+   {
+    var path=resources.Texture(name);
+    if(path==null){resources.Missing("textures/"+name);notes.Add("Preset tint mask unavailable: "+name);continue;}
+    var image=DdsTexture.Load(path,true);
+    masks.Add((path,color,image.PixelWidth,image.PixelHeight));
+   }
+   catch(Exception e)when(ImportFiles.Expected(e)){notes.Add("Preset tint mask rejected: "+name+": "+e.Message);}
+  }
+  if(masks.Count==0)return 0;
+
+  // Match the highest authored source resolution without policy resizing.
+  var largest=masks.MaxBy(layer=>(long)layer.Width*layer.Height);
+  int width=largest.Width,height=largest.Height;
+  var tint=new Vector3[checked(width*height)];
+  Array.Fill(tint,new Vector3(.5f));
+  foreach(var (path,color,_,_) in masks)
+  {
+   resources.Context.Cancellation.ThrowIfCancellationRequested();
+   var image=DdsTexture.Load(path,true);
+   var bytes=Pixels(image);
+   int stride=image.PixelWidth;
+   var rgb=new Vector3((color>>16&255)/255f,(color>>8&255)/255f,(color&255)/255f);
+   float opacity=(color>>24)/255f;
+   for(int y=0;y<height;y++)
+   {
+    resources.Context.Cancellation.ThrowIfCancellationRequested();
+    for(int x=0;x<width;x++)
+    {
+     int sample=((int)((long)y*image.PixelHeight/height)*stride+(int)((long)x*stride/width))*4;
+     int index=y*width+x;
+     tint[index]=Vector3.Lerp(tint[index],rgb,opacity*bytes[sample+2]/255f);
+    }
+   }
+  }
+  var output=new byte[checked(tint.Length*4)];
+  for(int i=0;i<tint.Length;i++)
+  {
+   output[i*4]=Quantize(tint[i].Z);output[i*4+1]=Quantize(tint[i].Y);
+   output[i*4+2]=Quantize(tint[i].X);output[i*4+3]=255;
+  }
+  var composed=BitmapSource.Create(width,height,96,96,PixelFormats.Bgra32,null,output,width*4);
+  composed.Freeze();
+  foreach(var part in reconstructed)part.PresetFaceTint=composed;
+  notes.Add($"Tint masks applied in index order: {masks.Count} (FaceGen tint map).");
+  return masks.Count;
+ }
+ static byte Quantize(float value)=>(byte)Math.Clamp(MathF.Round(value*255),0,255);
+ static bool HasBakedTint(FacePart part,List<string>? notes)
+ {
+  if(part.AuxiliaryTextures.ElementAtOrDefault(6) is not {Length:>0} path)return false;
+  try{DdsTexture.Load(path,true);return true;}
+  catch(Exception error)when(ImportFiles.Expected(error))
+  {
+   notes?.Add("Preset tint texture rejected: "+path+" / "+error.Message);
+   return false;
+  }
  }
  static byte[] Pixels(BitmapSource image){if(image.Format!=PixelFormats.Bgra32)image=new FormatConvertedBitmap(image,PixelFormats.Bgra32,null,0);var b=new byte[checked(image.PixelWidth*image.PixelHeight*4)];image.CopyPixels(b,image.PixelWidth*4,0);return b;}
 }

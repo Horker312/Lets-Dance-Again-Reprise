@@ -10,9 +10,11 @@ public static class MorphIdentity {
   var states=(current==null?related:new[]{current}.Concat(related)).ToList();
   var existing=states.SelectMany(p=>p.Channels.Values).SelectMany(c=>c.Morphs).FirstOrDefault(m=>m.Backend=="MFEE"&&m.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
   if(existing!=null)return existing.Id;
-  var known=catalog.Entries.FirstOrDefault(e=>e.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(known!=null)return known.Id;
+  bool UsedForAnotherName(string id)=>states.SelectMany(p=>p.Channels.Values).SelectMany(c=>c.Morphs)
+   .Any(m=>m.Backend=="MFEE"&&m.Id==id&&!m.Name.Equals(name,StringComparison.OrdinalIgnoreCase));
+  var known=catalog.Entries.FirstOrDefault(e=>e.Name.Equals(name,StringComparison.OrdinalIgnoreCase));if(known!=null&&!UsedForAnotherName(known.Id))return known.Id;
   string id="mfee:"+Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(name.Normalize(NormalizationForm.FormC).ToUpperInvariant()))).ToLowerInvariant();
-  if(states.SelectMany(p=>p.Channels.Values).SelectMany(c=>c.Morphs).Any(m=>m.Backend=="MFEE"&&m.Id==id&&!m.Name.Equals(name,StringComparison.OrdinalIgnoreCase))||catalog.Entries.Any(e=>e.Id==id&&!e.Name.Equals(name,StringComparison.OrdinalIgnoreCase)))throw new InvalidDataException(L.T("같은 안정 ID가 다른 모프에 사용 중입니다. 기존 자료를 확인해주세요."));
+  if(UsedForAnotherName(id)||catalog.Entries.Any(e=>e.Id==id&&!e.Name.Equals(name,StringComparison.OrdinalIgnoreCase)))throw new InvalidDataException(L.T("같은 안정 ID가 다른 모프에 사용 중입니다. 기존 자료를 확인해주세요."));
   return id;
  }
 }

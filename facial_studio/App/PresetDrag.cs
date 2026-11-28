@@ -2,7 +2,7 @@ using System.Windows;
 using FacialPresets;
 namespace FacialStudio;
 
-// Only an in-process, copied preset is accepted. File paths/JSON from arbitrary drags are not loaded.
+// This internal format accepts only an in-process copied preset. Explorer files use the separate validated PresetFile loader.
 public sealed class PresetDrag {
  public const string Format="FacialStudio.PresetPlacement.v1";
  public Preset State{get;}

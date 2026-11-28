@@ -5,17 +5,28 @@ namespace DanceStudio;
 public static class SkeletonImport {
  public const int MaxBones=4096;public const int MaxBytes=64*1024*1024;
  public static string Filter=>UiText.T("skeletonFilter");
- public static Rig Read(byte[] bytes,string source){if(bytes.Length<2||bytes.Length>MaxBytes)throw new InvalidDataException(UiText.T("skeletonSize"));Rig rig;int start=bytes.AsSpan().StartsWith(new byte[]{239,187,191})?3:0;while(start<bytes.Length&&char.IsWhiteSpace((char)bytes[start]))start++;
-  if(bytes.AsSpan().StartsWith(Encoding.ASCII.GetBytes("Gamebryo File Format"))){rig=ReadNif(source);}
-  else if(bytes.Length>=8&&BitConverter.ToUInt32(bytes,0)==0x57e0e057&&BitConverter.ToUInt32(bytes,4)==0x10c0c010)rig=SkeletonPack.Read(bytes);
+ public static Rig Read(byte[] bytes,string source){if(bytes.Length<2)throw new InvalidDataException(UiText.T("skeletonSize"));Rig rig;int start=bytes.AsSpan().StartsWith(new byte[]{239,187,191})?3:0;while(start<bytes.Length&&char.IsWhiteSpace((char)bytes[start]))start++;
+  if(IsNif(bytes))return ReadNif(source,out _);
+  if(bytes.Length>MaxBytes)throw new InvalidDataException(UiText.T("skeletonSize"));
+  if(bytes.Length>=8&&BitConverter.ToUInt32(bytes,0)==0x57e0e057&&BitConverter.ToUInt32(bytes,4)==0x10c0c010)rig=SkeletonPack.Read(bytes);
   else if((start<bytes.Length&&bytes[start]=='<')||bytes.AsSpan().StartsWith(new byte[]{255,254})||bytes.AsSpan().StartsWith(new byte[]{254,255}))rig=ReadXml(bytes);
   else if(start<bytes.Length&&bytes[start]=='{')rig=ReadJson(bytes);
   else throw new InvalidDataException(UiText.T("skeletonUnknown"));
   Validate(rig);return rig;
  }
- static Rig ReadNif(string path){var n=NifHierarchyReader.Read(path);return new(){Name=n.FirstOrDefault(x=>x.Parent<0)?.Name??"NIF",Names=n.Select(x=>x.Name).ToArray(),Parents=n.Select(x=>checked((short)x.Parent)).ToArray(),Reference=n.Select(x=>new Pose(x.Translation,x.Rotation,x.Scale)).ToArray(),SourceFormat="NIF",SkeletonOnly=true};}
- public static void Validate(Rig r){int n=r.Names.Length;if(n is <1 or >MaxBones||r.Parents.Length!=n||r.Reference.Length!=n||string.IsNullOrWhiteSpace(r.Name)||r.Name.Length>512||r.FloatSlots.Length>4096)throw new InvalidDataException(UiText.T("skeletonInvalid"));var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);for(int i=0;i<n;i++){var p=r.Reference[i];if(string.IsNullOrWhiteSpace(r.Names[i])||r.Names[i].Length>512||r.Names[i].Any(char.IsControl)||!names.Add(r.Names[i])||r.Parents[i]<-1||r.Parents[i]>=n||r.Parents[i]==i||!Finite(p.T)||!Finite(p.S)||!float.IsFinite(p.R.X)||!float.IsFinite(p.R.Y)||!float.IsFinite(p.R.Z)||!float.IsFinite(p.R.W)||Math.Abs(p.R.LengthSquared()-1)>.01||p.T.Length()>1000000||Math.Max(Math.Abs(p.S.X),Math.Max(Math.Abs(p.S.Y),Math.Abs(p.S.Z)))>1000||Math.Min(Math.Abs(p.S.X),Math.Min(Math.Abs(p.S.Y),Math.Abs(p.S.Z)))<.000001)throw new InvalidDataException(UiText.T("skeletonInvalid")+" / "+i);r.Reference[i]=p with{R=Quaternion.Normalize(p.R)};}
-  var state=new byte[n];var order=new List<int>();void Visit(int i,int depth){if(depth>256)throw new InvalidDataException(UiText.T("skeletonCycle"));if(state[i]==1)throw new InvalidDataException(UiText.T("skeletonCycle"));if(state[i]==2)return;state[i]=1;if(r.Parents[i]>=0)Visit(r.Parents[i],depth+1);state[i]=2;order.Add(i);}for(int i=0;i<n;i++)Visit(i,0);r.EvaluationOrder=order.ToArray();
+ internal static bool IsNif(ReadOnlySpan<byte> bytes)=>bytes.StartsWith("Gamebryo File Format"u8);
+ internal static Rig ReadNif(string path,out string sourceHash){var n=NifHierarchyReader.Read(path,out sourceHash);
+  if(n.Length>short.MaxValue+1)throw new InvalidDataException("NIF skeleton exceeds the signed 16-bit parent index range.");
+  var rig=new Rig{Name=n.FirstOrDefault(x=>x.Parent<0)?.Name??"NIF",Names=n.Select(x=>x.Name).ToArray(),Parents=n.Select(x=>checked((short)x.Parent)).ToArray(),Reference=n.Select(x=>new Pose(x.Translation,x.Rotation,x.Scale)).ToArray(),SourceFormat="NIF",SkeletonOnly=true};Validate(rig);return rig;}
+ public static void Validate(Rig r){int n=r.Names.Length;if(n<1||n>(r.SourceFormat=="NIF"?short.MaxValue+1:MaxBones)||r.Parents.Length!=n||r.Reference.Length!=n||string.IsNullOrWhiteSpace(r.Name)||r.Name.Length>512||r.FloatSlots.Length>4096)throw new InvalidDataException(UiText.T("skeletonInvalid"));var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);for(int i=0;i<n;i++){var p=r.Reference[i];if(string.IsNullOrWhiteSpace(r.Names[i])||r.Names[i].Length>512||r.Names[i].Any(char.IsControl)||!names.Add(r.Names[i])||r.Parents[i]<-1||r.Parents[i]>=n||r.Parents[i]==i||!Finite(p.T)||!Finite(p.S)||!float.IsFinite(p.R.X)||!float.IsFinite(p.R.Y)||!float.IsFinite(p.R.Z)||!float.IsFinite(p.R.W)||Math.Abs(p.R.LengthSquared()-1)>.01||p.T.Length()>1000000||Math.Max(Math.Abs(p.S.X),Math.Max(Math.Abs(p.S.Y),Math.Abs(p.S.Z)))>1000||Math.Min(Math.Abs(p.S.X),Math.Min(Math.Abs(p.S.Y),Math.Abs(p.S.Z)))<.000001)throw new InvalidDataException(UiText.T("skeletonInvalid")+" / "+i);r.Reference[i]=p with{R=Quaternion.Normalize(p.R)};}
+  var state=new byte[n];var order=new List<int>(n);var chain=new Stack<int>();
+  for(int i=0;i<n;i++){
+   int bone=i;
+   while(bone>=0&&state[bone]==0){state[bone]=1;chain.Push(bone);bone=r.Parents[bone];}
+   if(bone>=0&&state[bone]==1)throw new InvalidDataException(UiText.T("skeletonCycle"));
+   while(chain.TryPop(out bone)){state[bone]=2;order.Add(bone);}
+  }
+  r.EvaluationOrder=order.ToArray();
  }
  static bool Finite(Vector3 v)=>float.IsFinite(v.X)&&float.IsFinite(v.Y)&&float.IsFinite(v.Z);
  public static Rig Select(IReadOnlyList<Rig> candidates,ISet<Rig>? preferred=null,ISet<Rig>? ragdoll=null){var valid=candidates.Where(c=>!c.Name.Contains("ragdoll",StringComparison.OrdinalIgnoreCase)&&ragdoll?.Contains(c)!=true).ToArray();if(valid.Length>1&&preferred!=null){var linked=valid.Where(c=>preferred.Contains(c)).ToArray();if(linked.Length==1)return linked[0];}if(valid.Length!=1)throw new InvalidDataException(UiText.T("skeletonAmbiguous"));return valid[0];}
